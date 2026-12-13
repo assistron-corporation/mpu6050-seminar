@@ -1,0 +1,1579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MPU6050 Deep-Dive Cinema — Ashwin Shaju</title>
+<style>
+  :root {
+    --bg: #050814;
+    --panel: rgba(13, 20, 39, 0.84);
+    --border: rgba(56, 189, 248, 0.28);
+    --cyan: #38bdf8;
+    --purple: #a855f7;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --rose: #f43f5e;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    overflow: hidden;
+    height: 100vh;
+    width: 100vw;
+    user-select: none;
+  }
+
+  #bg-canvas { position: fixed; inset: 0; z-index: 0; opacity: 0.4; }
+
+  /* Top HUD */
+  .hud-top {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 54px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(180deg, rgba(5,8,20,0.96), transparent);
+    z-index: 25;
+  }
+  .hud-brand {
+    display: flex; align-items: center; gap: 10px;
+    font-weight: 800; letter-spacing: 0.08em; font-size: 0.86rem; color: var(--cyan);
+  }
+  .hud-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--green); box-shadow: 0 0 12px var(--green);
+    animation: pulse 1.6s infinite;
+  }
+  .hud-right { display: flex; align-items: center; gap: 14px; }
+  .hud-credits { font-size: 0.84rem; color: var(--muted); }
+  .hud-credits span { color: var(--text); font-weight: 700; }
+  .sound-btn {
+    background: rgba(34, 197, 94, 0.16); border: 1px solid rgba(34, 197, 94, 0.55);
+    color: #dcfce7; padding: 5px 12px; border-radius: 999px;
+    font-size: 0.78rem; font-weight: 700; cursor: pointer; transition: all 0.2s;
+  }
+  .sound-btn.muted {
+    background: rgba(244, 63, 94, 0.16); border-color: rgba(244, 63, 94, 0.55); color: #ffe4e6;
+  }
+
+  /* Stage */
+  .stage {
+    position: relative; z-index: 5;
+    width: 100vw; height: 100vh;
+    padding: 58px 26px 76px 26px;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  .scene {
+    display: none; width: 100%; max-width: 1380px; height: 100%;
+    flex-direction: column; gap: 10px;
+    animation: sceneIn 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .scene.active { display: flex; }
+
+  @keyframes sceneIn {
+    from { opacity: 0; transform: translateY(14px) scale(0.99); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.35); opacity: 0.55; }
+  }
+
+  .scene-head {
+    display: flex; justify-content: space-between; align-items: flex-end;
+    border-bottom: 1px solid var(--border); padding-bottom: 7px;
+  }
+  .scene-tag {
+    font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.14em;
+    color: var(--cyan); font-weight: 800;
+  }
+  .scene-title {
+    font-size: clamp(1.25rem, 2.1vw, 1.85rem); font-weight: 900;
+    background: linear-gradient(90deg, #fff, #7dd3fc);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .head-actions { display: flex; align-items: center; gap: 10px; }
+  .analogy-pill {
+    background: rgba(168, 85, 247, 0.18); border: 1px solid rgba(168, 85, 247, 0.48);
+    color: #f3e8ff; padding: 5px 13px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+  }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 16px; backdrop-filter: blur(14px);
+    box-shadow: 0 18px 45px rgba(0,0,0,0.5);
+    position: relative; overflow: hidden;
+  }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; flex: 1; min-height: 0; }
+  .grid-sidebar { display: grid; grid-template-columns: 1.48fr 1fr; gap: 14px; flex: 1; min-height: 0; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .btn {
+    background: rgba(56, 189, 248, 0.13); border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #e0f2fe; padding: 7px 13px; border-radius: 10px;
+    font-size: 0.83rem; font-weight: 700; cursor: pointer; transition: all 0.18s;
+  }
+  .btn:hover { background: rgba(56, 189, 248, 0.28); transform: translateY(-1px); }
+  .btn.active { background: var(--cyan); color: #04101f; box-shadow: 0 0 16px rgba(56,189,248,0.5); }
+  .btn-rose { background: rgba(244,63,94,0.16); border-color: rgba(244,63,94,0.55); color: #ffe4e6; }
+  .btn-rose:hover, .btn-rose.active { background: var(--rose); color: #fff; box-shadow: 0 0 16px rgba(244,63,94,0.5); }
+  .btn-amber { background: rgba(245,158,11,0.16); border-color: rgba(245,158,11,0.55); color: #fef3c7; }
+  .btn-amber:hover, .btn-amber.active { background: var(--amber); color: #1c1917; box-shadow: 0 0 16px rgba(245,158,11,0.5); }
+  .btn-green { background: rgba(34,197,94,0.16); border-color: rgba(34,197,94,0.55); color: #dcfce7; }
+  .btn-green:hover, .btn-green.active { background: var(--green); color: #052e16; box-shadow: 0 0 16px rgba(34,197,94,0.5); }
+  .btn-purple { background: rgba(168,85,247,0.2); border-color: rgba(168,85,247,0.6); color: #f3e8ff; }
+  .btn-purple:hover { background: var(--purple); color: #fff; }
+
+  /* Rich Explanation Strip */
+  .explain-strip { display: grid; grid-template-columns: 1.15fr 1.15fr; gap: 12px; }
+  .dialogue-bar {
+    background: rgba(15, 23, 42, 0.95); border-left: 4px solid var(--cyan);
+    padding: 10px 14px; border-radius: 12px; display: flex; align-items: center;
+    gap: 12px; font-size: 0.88rem; line-height: 1.45;
+  }
+  .eng-box {
+    background: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.35);
+    border-left: 4px solid var(--green); padding: 10px 14px; border-radius: 12px;
+    font-size: 0.85rem; line-height: 1.45; color: #dcfce7;
+  }
+  .eng-box strong { color: #4ade80; }
+
+  .avatar-badge {
+    min-width: 40px; height: 40px; border-radius: 50%;
+    display: grid; place-items: center; font-weight: 900; font-size: 0.84rem; flex-shrink: 0;
+  }
+  .av-jensha { background: linear-gradient(135deg, #ec4899, #8b5cf6); color: #fff; }
+  .av-ashwin { background: linear-gradient(135deg, #06b6d4, #3b82f6); color: #fff; }
+  .av-chip { background: linear-gradient(135deg, #22c55e, #0d9488); color: #fff; }
+
+  /* Full Detailed Explanation Modal */
+  .modal-overlay {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(3, 6, 16, 0.84); backdrop-filter: blur(10px);
+    display: none; align-items: center; justify-content: center; padding: 24px;
+  }
+  .modal-overlay.open { display: flex; animation: sceneIn 0.25s ease; }
+  .modal-card {
+    background: #0b1224; border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: 20px; max-width: 820px; width: 100%; max-height: 86vh;
+    overflow-y: auto; padding: 26px 30px; box-shadow: 0 25px 70px rgba(0,0,0,0.8);
+  }
+  .modal-head {
+    display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 16px;
+  }
+  .modal-title { font-size: 1.4rem; font-weight: 900; color: var(--cyan); }
+  .modal-close {
+    background: rgba(244,63,94,0.2); border: 1px solid var(--rose); color: #fff;
+    width: 34px; height: 34px; border-radius: 50%; font-size: 1.1rem; cursor: pointer;
+  }
+  .guide-section {
+    background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148,163,184,0.2);
+    border-radius: 14px; padding: 15px 18px; margin-bottom: 14px;
+  }
+  .guide-section h4 { color: var(--amber); margin-bottom: 8px; font-size: 1rem; }
+  .guide-section p, .guide-section li {
+    color: #e2e8f0; font-size: 0.94rem; line-height: 1.6; margin-bottom: 6px;
+  }
+  .guide-section ul { padding-left: 20px; }
+
+  /* Bottom Dock */
+  .dock {
+    position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 30;
+    display: flex; align-items: center; gap: 6px; padding: 6px 12px;
+    background: rgba(10, 15, 30, 0.92); border: 1px solid var(--border);
+    border-radius: 999px; backdrop-filter: blur(16px); box-shadow: 0 12px 35px rgba(0,0,0,0.65);
+  }
+  .dock-btn {
+    background: transparent; border: none; color: var(--muted);
+    padding: 7px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+    cursor: pointer; transition: all 0.2s; white-space: nowrap;
+  }
+  .dock-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
+  .dock-btn.active {
+    background: linear-gradient(90deg, #0284c7, #7c3aed);
+    color: #fff; box-shadow: 0 0 14px rgba(56,189,248,0.45);
+  }
+  .nav-arrow {
+    width: 30px; height: 30px; border-radius: 50%;
+    border: 1px solid var(--border); background: rgba(255,255,255,0.06);
+    color: #fff; cursor: pointer; display: grid; place-items: center; font-weight: 800;
+  }
+  .nav-arrow:hover { background: var(--cyan); color: #000; }
+
+  /* Hero */
+  .hero-wrap { flex: 1; display: grid; grid-template-columns: 1.15fr 0.85fr; align-items: center; gap: 26px; }
+  .hero-title {
+    font-size: clamp(2.1rem, 4vw, 3.35rem); font-weight: 900; line-height: 1.06; margin: 10px 0 14px;
+    background: linear-gradient(135deg, #ffffff 20%, #38bdf8 60%, #c084fc 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .hero-sub { color: #cbd5e1; font-size: 1rem; line-height: 1.58; max-width: 590px; margin-bottom: 16px; }
+  .spec-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .spec-pill {
+    background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35);
+    padding: 5px 11px; border-radius: 8px; font-size: 0.78rem; font-family: monospace; color: #7dd3fc;
+  }
+  .credit-cards { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .credit-card {
+    background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 16px; display: flex; align-items: center; gap: 12px;
+  }
+  .credit-role { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--cyan); }
+  .credit-name { font-size: 0.96rem; font-weight: 800; }
+
+  .canvas-box { width: 100%; height: 100%; position: relative; display: flex; flex-direction: column; }
+  .canvas-box canvas { width: 100%; height: 100%; display: block; }
+  .canvas-label {
+    position: absolute; top: 10px; left: 12px;
+    background: rgba(5, 8, 20, 0.84); border: 1px solid var(--border);
+    padding: 4px 10px; border-radius: 7px; font-size: 0.72rem; font-weight: 800;
+    color: var(--cyan); letter-spacing: 0.06em; z-index: 4;
+  }
+
+  /* Pinout */
+  .pin-list { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; padding: 12px; }
+  .pin-btn {
+    background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 10px; padding: 8px 10px; text-align: left; color: #fff; cursor: pointer; transition: all 0.18s;
+  }
+  .pin-btn:hover { border-color: var(--cyan); }
+  .pin-btn.active { border-color: var(--cyan); background: rgba(56,189,248,0.18); box-shadow: 0 0 14px rgba(56,189,248,0.28); }
+  .pin-name { font-weight: 800; font-size: 0.9rem; display: flex; justify-content: space-between; }
+  .pin-mini { font-size: 0.73rem; color: var(--muted); margin-top: 2px; }
+  .pin-detail-box {
+    margin: 0 12px 12px; padding: 14px; background: rgba(5, 8, 20, 0.8);
+    border: 1px solid var(--border); border-radius: 12px; flex: 1;
+    display: flex; flex-direction: column; justify-content: center; gap: 8px;
+  }
+
+  .formula-box {
+    font-family: 'Consolas', monospace; background: rgba(5, 8, 20, 0.9);
+    border: 1px solid rgba(34, 197, 94, 0.45); color: #86efac;
+    padding: 9px 12px; border-radius: 9px; font-size: 0.85rem;
+  }
+  .metrics-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .metric-card {
+    background: rgba(5,8,20,0.8); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 10px; text-align: center;
+  }
+  .metric-val { font-size: 1.15rem; font-weight: 900; font-family: monospace; }
+  .metric-lbl { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+</style>
+</head>
+<body>
+
+<canvas id="bg-canvas"></canvas>
+
+<!-- Top HUD -->
+<div class="hud-top">
+  <div class="hud-brand">
+    <div class="hud-dot"></div>
+    MPU6050 // DEEP-CHIP CINEMATIC LAB
+  </div>
+  <div class="hud-right">
+    <div class="hud-credits">Presenter: <span>Ashwin Shaju</span> &nbsp;|&nbsp; Guide: <span>Jensha Miss</span></div>
+    <button class="sound-btn" id="sound-toggle" onclick="toggleSound()">🔊 Voice &amp; SFX ON</button>
+  </div>
+</div>
+
+<!-- Detailed Explanation Modal -->
+<div class="modal-overlay" id="guide-modal" onclick="if(event.target===this) closeGuide()">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div class="modal-title" id="guide-title">Detailed Explanation</div>
+      <button class="modal-close" onclick="closeGuide()">&times;</button>
+    </div>
+    <div id="guide-body"></div>
+  </div>
+</div>
+
+<main class="stage">
+
+  <!-- ==================== SCENE 1: CINEMATIC INTRO ==================== -->
+  <section class="scene active" id="scene-0">
+    <div class="hero-wrap">
+      <div>
+        <div class="scene-tag">Engineering Seminar &bull; Live Voice &amp; Physics Simulation</div>
+        <h1 class="hero-title">MPU6050<br>6-Axis Motion Sensor</h1>
+        <p class="hero-sub">
+          Imagine having a <strong>human inner ear shrunk down to 4 millimeters</strong> inside a silicon microchip. That is the MPU6050—it tells drones, robots, and smartphones which way is up, how fast they are moving, and how fast they are spinning!
+        </p>
+
+        <div class="spec-pills">
+          <span class="spec-pill">3-Axis Accelerometer (±16g)</span>
+          <span class="spec-pill">3-Axis Gyroscope (±2000°/s)</span>
+          <span class="spec-pill">16-Bit ADC</span>
+          <span class="spec-pill">I2C (2 Wires)</span>
+          <span class="spec-pill">Built-in DMP</span>
+        </div>
+
+        <div class="credit-cards">
+          <div class="credit-card">
+            <div class="avatar-badge av-ashwin">AS</div>
+            <div><div class="credit-role">Presented By</div><div class="credit-name">Ashwin Shaju</div></div>
+          </div>
+          <div class="credit-card">
+            <div class="avatar-badge av-jensha">JM</div>
+            <div><div class="credit-role">Guided By</div><div class="credit-name">Jensha Miss</div></div>
+          </div>
+        </div>
+
+        <div class="controls">
+          <button class="btn active" onclick="goScene(1)">Enter Inside the Chip &rarr;</button>
+          <button class="btn btn-amber" onclick="triggerIntroSkit()">🗣️ Play Talking Intro Skit</button>
+          <button class="btn btn-purple" onclick="openGuide(0)">📖 Full Simple Explanation</button>
+        </div>
+
+        <div class="dialogue-bar" id="intro-dialogue" style="margin-top: 14px;">
+          <div class="avatar-badge av-jensha">JM</div>
+          <div>
+            <strong>Jensha Miss:</strong> "Ashwin! How does my phone instantly flip sideways when I turn it? Is there a tiny person sitting inside holding a spirit level?"
+          </div>
+        </div>
+      </div>
+
+      <div class="panel canvas-box" style="height: 470px;">
+        <div class="canvas-label">3D LIVE MPU6050 MODULE &bull; 6 DEGREES OF FREEDOM (X, Y, Z)</div>
+        <canvas id="hero-canvas"></canvas>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 2: DEEP INSIDE THE CHIP (MEMS) ==================== -->
+  <section class="scene" id="scene-1">
+    <div class="scene-head">
+      <div>
+        <div class="scene-tag">Topic 01 &bull; Deep Inside the Silicon Chip (MEMS)</div>
+        <div class="scene-title">Accelerometer vs. Gyroscope: How Silicon Feels Motion</div>
+      </div>
+      <div class="head-actions">
+        <div class="analogy-pill">Accel = Push &amp; Gravity &nbsp;|&nbsp; Gyro = Spin &amp; Twist</div>
+        <button class="btn btn-purple" onclick="openGuide(1)">📖 Full Simple Explanation</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn active" id="act-cruise" onclick="setRideMode('cruise')">🛵 Normal Ride</button>
+      <button class="btn btn-rose" id="act-brake" onclick="setRideMode('brake')">🛑 Sudden Brake! ("OH NO!!")</button>
+      <button class="btn btn-amber" id="act-wheelie" onclick="setRideMode('wheelie')">🏍️ Accelerate / Wheelie! ("YEAH!!")</button>
+      <button class="btn btn-green" id="act-spin" onclick="setRideMode('spin')">🌀 Sharp U-Turn! ("WHOAAA!!")</button>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel canvas-box">
+        <div class="canvas-label">REAL WORLD: JENSHA MISS ON SCOOTER &amp; ASHWIN MONITORING</div>
+        <canvas id="ride-canvas"></canvas>
+      </div>
+      <div class="panel canvas-box">
+        <div class="canvas-label">🔬 MICROSCOPIC SILICON DIE: COMB-DRIVE CAPACITORS &amp; CORIOLIS GYRO</div>
+        <canvas id="mems-canvas"></canvas>
+      </div>
+    </div>
+
+    <div class="explain-strip">
+      <div class="dialogue-bar" id="ride-dialogue">
+        <div class="avatar-badge av-ashwin">AS</div>
+        <div>
+          <strong>Ashwin:</strong> "Click any button above to hear Jensha Miss! Watch how the microscopic silicon springs (top right) and vibrating tuning forks (bottom right) react instantly!"
+        </div>
+      </div>
+      <div class="eng-box" id="ride-eng">
+        <strong>Simple Explanation:</strong> Imagine a heavy ball held by springs inside a box. If you brake suddenly, the ball flies forward and stretches the springs. Inside the MPU6050, that ball is microscopic silicon, and stretching it changes electrical capacitance ($C = \varepsilon A/d$)!
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 3: I2C PROTOCOL + LOGIC ANALYZER ==================== -->
+  <section class="scene" id="scene-2">
+    <div class="scene-head">
+      <div>
+        <div class="scene-tag">Topic 02 &bull; Digital Communication</div>
+        <div class="scene-title">I2C Protocol: 127 Sensors on Just 2 Wires!</div>
+      </div>
+      <div class="head-actions">
+        <div class="analogy-pill">SCL = Teacher's Clock &nbsp;|&nbsp; SDA = Shared Microphone</div>
+        <button class="btn btn-purple" onclick="openGuide(2)">📖 Full Simple Explanation</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn active" onclick="triggerI2C('0x68')">📢 Call 0x68 (MPU6050)</button>
+      <button class="btn btn-amber" onclick="triggerI2C('0x76')">📢 Call 0x76 (Ashwin's BMP280)</button>
+      <button class="btn btn-rose" onclick="triggerI2C('0x3C')">📢 Call 0x3C (Classmate OLED)</button>
+    </div>
+
+    <div class="panel canvas-box" style="flex: 1;">
+      <div class="canvas-label">TOP: JENSHA MISS CALLING ROLL NUMBERS &nbsp;|&nbsp; BOTTOM: LIVE SCL &amp; SDA OSCILLOSCOPE</div>
+      <canvas id="i2c-canvas"></canvas>
+    </div>
+
+    <div class="explain-strip">
+      <div class="dialogue-bar" id="i2c-dialogue">
+        <div class="avatar-badge av-jensha">JM</div>
+        <div>
+          <strong>Jensha Miss (Master):</strong> "Class! Instead of using 100 messy wires, I use just TWO wires: <strong>SCL</strong> is my clapping rhythm, and <strong>SDA</strong> is the microphone. Only the student whose roll number I call says <strong>ACK (Present Ma'am!)</strong>"
+        </div>
+      </div>
+      <div class="eng-box">
+        <strong>Simple Engineering:</strong> Every I2C chip has a unique 7-bit address (MPU6050 is <code>0x68</code>). The Master sends START &rarr; Address &rarr; Slave pulls SDA LOW (ACK) &rarr; Data bytes transfer &rarr; STOP!
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 4: PINOUT & HARDWARE CONNECTIONS ==================== -->
+  <section class="scene" id="scene-3">
+    <div class="scene-head">
+      <div>
+        <div class="scene-tag">Topic 03 &bull; Hardware Interfacing</div>
+        <div class="scene-title">MPU6050 Pinout &amp; Arduino Uno Wiring</div>
+      </div>
+      <div class="head-actions">
+        <div class="analogy-pill">Only 4 Wires Needed (VCC, GND, SCL, SDA)</div>
+        <button class="btn btn-purple" onclick="openGuide(3)">📖 Full Simple Explanation</button>
+      </div>
+    </div>
+
+    <div class="grid-sidebar">
+      <div class="panel canvas-box">
+        <div class="canvas-label">LIVE PCB TRACE: GY-521 (MPU6050) &harr; ARDUINO UNO</div>
+        <canvas id="pin-canvas"></canvas>
+      </div>
+      <div class="panel" style="display:flex; flex-direction:column;">
+        <div class="pin-list" id="pin-list"></div>
+        <div class="pin-detail-box" id="pin-detail"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 5: CALIBRATION & SENSOR FUSION ==================== -->
+  <section class="scene" id="scene-4">
+    <div class="scene-head">
+      <div>
+        <div class="scene-tag">Topic 04 &bull; Signal Processing</div>
+        <div class="scene-title">Calibration &amp; Sensor Fusion (Why We Need Both!)</div>
+      </div>
+      <div class="head-actions">
+        <div class="analogy-pill">Accel = Shaky &nbsp;|&nbsp; Gyro = Drifts &nbsp;|&nbsp; Fused = Perfect!</div>
+        <button class="btn btn-purple" onclick="openGuide(4)">📖 Full Simple Explanation</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn btn-rose" onclick="injectNoise()">💥 Hit Pothole! (Accel Noise)</button>
+      <button class="btn btn-amber" onclick="injectDrift()">⏳ Fast-Forward Time (Gyro Drift)</button>
+      <button class="btn btn-green" onclick="calibrateSensor()">🎯 Calibrate (Zero Offsets)</button>
+      <button class="btn" id="filter-toggle" onclick="toggleFilterInfo()">Filter: Complementary</button>
+    </div>
+
+    <div class="grid-sidebar">
+      <div class="panel canvas-box">
+        <div class="canvas-label">TOP: 3 LIVE TILTING BOARDS &nbsp;|&nbsp; BOTTOM: REAL-TIME SIGNAL OSCILLOSCOPE</div>
+        <canvas id="fusion-canvas"></canvas>
+      </div>
+
+      <div class="panel" style="padding: 14px; display:flex; flex-direction:column; gap:10px; justify-content:space-between;">
+        <div class="metrics-row">
+          <div class="metric-card">
+            <div class="metric-val" id="val-acc" style="color:var(--rose)">0.0°</div>
+            <div class="metric-lbl">Raw Accel</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val" id="val-gyr" style="color:var(--cyan)">0.0°</div>
+            <div class="metric-lbl">Raw Gyro</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val" id="val-fus" style="color:var(--green)">0.0°</div>
+            <div class="metric-lbl">Fused Angle</div>
+          </div>
+        </div>
+
+        <div id="filter-card" style="display:flex; flex-direction:column; gap:8px;">
+          <strong style="color:var(--green); font-size:1rem;">Complementary Filter (Simple &amp; Fast)</strong>
+          <p style="font-size:0.86rem; color:#cbd5e1; line-height:1.45;">
+            Trusts the <strong>Gyroscope 98%</strong> for smooth fast motion (ignoring potholes), and trusts the <strong>Accelerometer 2%</strong> to slowly pull drift back to true gravity!
+          </p>
+          <div class="formula-box">Angle = 0.98*(Angle + Gyro*dt) + 0.02*Accel</div>
+        </div>
+
+        <div class="eng-box" style="margin:0;">
+          <strong>Calibration Explained Simply:</strong> Just like pressing <strong>TARE (0.00g)</strong> on a weighing scale before weighing sugar, we keep the MPU6050 flat at startup and subtract its tiny factory error!
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 6: APPLICATIONS ==================== -->
+  <section class="scene" id="scene-5">
+    <div class="scene-head">
+      <div>
+        <div class="scene-tag">Topic 05 &bull; Real-World Engineering</div>
+        <div class="scene-title">Applications: Drones, Robotics &amp; Tilt Sensing</div>
+      </div>
+      <div class="head-actions">
+        <div class="analogy-pill">Disturb each system &amp; watch MPU6050 save it!</div>
+        <button class="btn btn-purple" onclick="openGuide(5)">📖 Full Simple Explanation</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn active" id="app-btn-drone" onclick="setApp('drone')">🚁 Quadcopter Drone</button>
+      <button class="btn" id="app-btn-robot" onclick="setApp('robot')">🤖 Self-Balancing Robot</button>
+      <button class="btn" id="app-btn-phone" onclick="setApp('phone')">📱 Phone Tilt Gaming</button>
+      <button class="btn btn-rose" style="margin-left:auto;" id="app-action-btn" onclick="triggerAppDisturbance()">💨 Blow Wind Gust!</button>
+    </div>
+
+    <div class="panel canvas-box" style="flex:1;">
+      <div class="canvas-label" id="app-label">APPLICATION 1: DRONE AUTO-STABILIZATION (MPU6050 + PID CONTROLLER)</div>
+      <canvas id="app-canvas"></canvas>
+    </div>
+
+    <div class="explain-strip">
+      <div class="dialogue-bar" id="app-dialogue">
+        <div class="avatar-badge av-jensha">JM</div>
+        <div>
+          <strong>Jensha Miss:</strong> "Whoa! Even when a strong wind hits the drone, the MPU6050 senses the tilt in milliseconds and speeds up the opposite propellers!"
+        </div>
+      </div>
+      <div class="eng-box" id="app-eng">
+        <strong>How It Works:</strong> MPU6050 measures tilt error &rarr; Microcontroller runs PID math 100 times/second &rarr; Motors push back &rarr; Drone stays completely flat!
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<!-- Bottom Navigation Dock -->
+<nav class="dock">
+  <button class="nav-arrow" onclick="stepScene(-1)" title="Previous (Left Arrow)">&lsaquo;</button>
+  <button class="dock-btn active" onclick="goScene(0)">1. Intro</button>
+  <button class="dock-btn" onclick="goScene(1)">2. Inside Chip</button>
+  <button class="dock-btn" onclick="goScene(2)">3. I2C Bus</button>
+  <button class="dock-btn" onclick="goScene(3)">4. Pinout</button>
+  <button class="dock-btn" onclick="goScene(4)">5. Sensor Fusion</button>
+  <button class="dock-btn" onclick="goScene(5)">6. Applications</button>
+  <button class="nav-arrow" onclick="stepScene(1)" title="Next (Right Arrow)">&rsaquo;</button>
+</nav>
+
+<script>
+/* =========================================================
+   VOICE ENGINE (WEB SPEECH API) + WEB AUDIO SFX
+========================================================= */
+const VOICE = {
+  speak(text, role='jensha') {
+    if (SFX.muted || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const voices = window.speechSynthesis.getVoices();
+    if (role === 'jensha' || role === 'scream') {
+      const fem = voices.find(v => /female|zira|samantha|google us english|heera/i.test(v.name));
+      if (fem) u.voice = fem;
+      u.pitch = role === 'scream' ? 1.55 : 1.25;
+      u.rate = role === 'scream' ? 1.28 : 1.06;
+    } else {
+      const male = voices.find(v => /male|david|mark|alex|ravi/i.test(v.name));
+      if (male) u.voice = male;
+      u.pitch = 0.95;
+      u.rate = 1.06;
+    }
+    u.volume = 1;
+    window.speechSynthesis.speak(u);
+  }
+};
+if ('speechSynthesis' in window) window.speechSynthesis.getVoices();
+
+const SFX = {
+  ctx: null,
+  muted: false,
+  init() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+  },
+  tone(freq, type='sine', dur=0.12, vol=0.14, slideTo=null) {
+    if (this.muted) return;
+    this.init(); if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain); gain.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + dur);
+  },
+  noise(dur=0.35, filterFreq=1200, q=2, vol=0.18, sweepTo=null) {
+    if (this.muted) return;
+    this.init(); if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const buf = this.ctx.createBuffer(1, this.ctx.sampleRate * dur, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource(); src.buffer = buf;
+    const flt = this.ctx.createBiquadFilter(); flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(filterFreq, now);
+    if (sweepTo) flt.frequency.exponentialRampToValueAtTime(sweepTo, now + dur);
+    flt.Q.value = q;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(flt); flt.connect(gain); gain.connect(this.ctx.destination);
+    src.start(now);
+  },
+  click() { this.tone(680, 'sine', 0.05, 0.08, 920); },
+  brake() { this.tone(1480, 'sawtooth', 0.48, 0.09, 580); this.noise(0.48, 2200, 5, 0.17, 850); },
+  rev() { this.tone(105, 'sawtooth', 0.48, 0.13, 330); this.tone(160, 'triangle', 0.48, 0.1, 460); },
+  whoosh() { this.noise(0.5, 350, 1.8, 0.24, 1850); },
+  i2cBurst() { [880, 1174, 880, 1318, 1568].forEach((f, i) => setTimeout(() => this.tone(f, 'square', 0.045, 0.055), i * 55)); },
+  zap() { this.tone(950, 'sawtooth', 0.09, 0.09, 260); },
+  thud() { this.tone(140, 'sine', 0.22, 0.28, 38); this.noise(0.15, 240, 1, 0.2); },
+  calibrate() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => setTimeout(() => this.tone(f, 'sine', 0.18, 0.12), i * 75)); }
+};
+
+function toggleSound() {
+  SFX.muted = !SFX.muted;
+  if (SFX.muted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+  const btn = document.getElementById('sound-toggle');
+  btn.classList.toggle('muted', SFX.muted);
+  btn.textContent = SFX.muted ? '🔇 Muted' : '🔊 Voice & SFX ON';
+  if (!SFX.muted) SFX.click();
+}
+
+/* =========================================================
+   DETAILED KID-FRIENDLY + ENGINEERING EXPLANATIONS
+========================================================= */
+const DETAILED_GUIDES = [
+  {
+    title: 'What is the MPU6050? (Beginner to Engineer)',
+    html: `
+      <div class="guide-section">
+        <h4>🧒 Explain Like I'm 10 Years Old</h4>
+        <p>Close your eyes and tilt your head. How do you know you're tilting without looking? Because your <strong>inner ear</strong> has fluid that moves and tells your brain! The <strong>MPU6050</strong> is the exact same thing—an artificial inner ear for robots, drones, and phones, shrunk into a tiny 4mm black square.</p>
+      </div>
+      <div class="guide-section">
+        <h4>🎓 Engineering Breakdown</h4>
+        <ul>
+          <li><strong>6-DOF (6 Degrees of Freedom):</strong> It combines a 3-Axis Accelerometer (X, Y, Z linear motion) + a 3-Axis Gyroscope (Roll, Pitch, Yaw rotation) on one single silicon die.</li>
+          <li><strong>16-Bit ADC:</strong> Converts microscopic analog voltage changes into crisp digital numbers from -32,768 to +32,767.</li>
+          <li><strong>Onboard DMP (Digital Motion Processor):</strong> Has a mini built-in brain that can fuse sensor data directly so your Arduino doesn't get overloaded!</li>
+        </ul>
+      </div>`
+  },
+  {
+    title: 'Topic 1: Accelerometer vs. Gyroscope (Inside the Chip)',
+    html: `
+      <div class="guide-section">
+        <h4>🧒 Explain Like I'm 10 Years Old</h4>
+        <p><strong>Accelerometer (Push & Gravity Sensor):</strong> Imagine a heavy marble held by rubber bands inside a box. When Jensha Miss hits the brake, the marble flies forward and stretches the rubber bands. By measuring how much the bands stretch, the chip knows how hard she braked—and which way gravity is pulling!</p>
+        <p><strong>Gyroscope (Spin Sensor):</strong> Imagine spinning around in a chair while waving your arms in and out. You feel a weird sideways push! Inside the chip, two tiny silicon weights vibrate back and forth. When you turn, that sideways push (Coriolis Force) bends them, telling the chip how fast you are spinning!</p>
+      </div>
+      <div class="guide-section">
+        <h4>🎓 Engineering Breakdown (MEMS Physics)</h4>
+        <ul>
+          <li><strong>Capacitive Comb-Drive (Accelerometer):</strong> The silicon proof mass has microscopic teeth interleaved with fixed teeth, forming differential capacitors ($C_1, C_2$). Movement changes plate gap $d$, altering $C = \\varepsilon A/d$, which is converted to voltage.</li>
+          <li><strong>Coriolis Vibratory Gyroscope:</strong> Continuously driven to oscillate along one axis. When rotated at angular velocity $\\omega$, Coriolis Force $F_c = -2m(\\omega \\times v)$ deflects the mass perpendicularly, measuring rotation in degrees/second (°/s).</li>
+        </ul>
+      </div>`
+  },
+  {
+    title: 'Topic 2: I2C Communication Protocol',
+    html: `
+      <div class="guide-section">
+        <h4>🧒 Explain Like I'm 10 Years Old</h4>
+        <p>Imagine Jensha Miss in a classroom of 127 students. Instead of running 127 separate phone lines to every desk, she uses just <strong>ONE microphone (SDA)</strong> and <strong>ONE clapping rhythm (SCL)</strong>. She calls out "Roll Number 0x68!" Only the MPU6050 raises its hand ("Present Ma'am! / ACK") and speaks its answer while everyone else stays quiet!</p>
+      </div>
+      <div class="guide-section">
+        <h4>🎓 Engineering Breakdown</h4>
+        <ul>
+          <li><strong>Only 2 Wires:</strong> <code>SCL</code> (Serial Clock) synchronizes bit timing; <code>SDA</code> (Serial Data) carries bidirectional data.</li>
+          <li><strong>Frame Structure:</strong> <code>START</code> &rarr; <code>7-Bit Address (0x68)</code> &rarr; <code>R/W Bit</code> &rarr; <code>ACK (Slave pulls SDA LOW)</code> &rarr; <code>8-Bit Data Bytes</code> &rarr; <code>STOP</code>.</li>
+          <li><strong>Open-Drain Bus:</strong> Pull-up resistors keep lines HIGH (1) when idle; devices pull them LOW (0) to transmit safely without short circuits.</li>
+        </ul>
+      </div>`
+  },
+  {
+    title: 'Topic 3: Pinout & Hardware Connections',
+    html: `
+      <div class="guide-section">
+        <h4>🧒 Explain Like I'm 10 Years Old</h4>
+        <p>Even though the MPU6050 board has 8 golden pins, you only need <strong>4 wires</strong> to make it work with an Arduino: <strong>VCC</strong> (food/power), <strong>GND</strong> (return path), <strong>SCL</strong> (clock), and <strong>SDA</strong> (data)!</p>
+      </div>
+      <div class="guide-section">
+        <h4>🎓 Engineering Pinout Reference (GY-521 Module)</h4>
+        <ul>
+          <li><strong>VCC &rarr; 5V:</strong> Onboard 3.3V LDO regulator safely steps down 5V for the 3.3V MPU6050 silicon.</li>
+          <li><strong>GND &rarr; GND:</strong> Common ground reference.</li>
+          <li><strong>SCL &rarr; A5 &nbsp;|&nbsp; SDA &rarr; A4:</strong> Hardware I2C pins on Arduino Uno.</li>
+          <li><strong>AD0:</strong> Leave floating/GND for address <code>0x68</code>; tie to VCC for <code>0x69</code> (lets you use two MPU6050s on one bus!).</li>
+          <li><strong>INT:</strong> Hardware interrupt pin—wakes the MCU on tap, shake, or free-fall.</li>
+        </ul>
+      </div>`
+  },
+  {
+    title: 'Topic 4: Calibration & Sensor Fusion',
+    html: `
+      <div class="guide-section">
+        <h4>🧒 Explain Like I'm 10 Years Old</h4>
+        <p>Why do we need BOTH an Accelerometer and a Gyroscope? Because each one has a weakness!</p>
+        <ul>
+          <li>The <strong>Accelerometer</strong> is like a hyperactive kid—it knows which way gravity is, but every tiny pothole or vibration makes it shake wildly!</li>
+          <li>The <strong>Gyroscope</strong> is like a smooth dancer wearing a blindfold—super smooth, no shaking, but after 1 minute it slowly forgets where "straight ahead" is (Drift!).</li>
+          <li><strong>Sensor Fusion</strong> teams them up: trust the smooth Gyroscope 98%, and let the Accelerometer gently tap its shoulder 2% of the time to keep it pointing straight!</li>
+        </ul>
+      </div>
+      <div class="guide-section">
+        <h4>🎓 Engineering Breakdown</h4>
+        <ul>
+          <li><strong>Calibration:</strong> Average 500 raw readings while stationary at startup to compute &amp; subtract zero-rate bias offsets.</li>
+          <li><strong>Complementary Filter:</strong> $\\theta = 0.98(\\theta + \\omega \\cdot dt) + 0.02 \\cdot \\theta_{accel}$. Fast, lightweight, perfect for Arduino.</li>
+          <li><strong>Kalman Filter:</strong> Statistical state-estimator that dynamically adjusts trust (Kalman Gain) based on real-time noise variance.</li>
+        </ul>
+      </div>`
+  },
+  {
+    title: 'Topic 5: Real-World Applications',
+    html: `
+      <div class="guide-section">
+        <h4>🧒 Explain Like I'm 10 Years Old</h4>
+        <p>Whenever a machine needs balance—like a drone hovering in the wind, a 2-wheeled robot carrying Jensha Miss's hot chai, or your phone steering a racing car when you tilt it—an IMU sensor like the MPU6050 is the secret brain keeping it steady!</p>
+      </div>
+      <div class="guide-section">
+        <h4>🎓 Engineering Applications</h4>
+        <ul>
+          <li><strong>Quadcopters &amp; Drones:</strong> Feeds real-time Roll/Pitch/Yaw angles into a PID flight controller at 200–1000 Hz.</li>
+          <li><strong>Self-Balancing Robots:</strong> Solves the inverted pendulum problem by driving wheels to cancel tilt error $\\theta$.</li>
+          <li><strong>Smartphones, VR Headsets &amp; Airbags:</strong> Screen auto-rotation, head tracking, step counting, and crash/free-fall detection.</li>
+        </ul>
+      </div>`
+  }
+];
+
+function openGuide(idx) {
+  SFX.click();
+  document.getElementById('guide-title').textContent = DETAILED_GUIDES[idx].title;
+  document.getElementById('guide-body').innerHTML = DETAILED_GUIDES[idx].html;
+  document.getElementById('guide-modal').classList.add('open');
+}
+function closeGuide() {
+  SFX.click();
+  document.getElementById('guide-modal').classList.remove('open');
+}
+
+/* =========================================================
+   NAVIGATION & CANVAS SETUP
+========================================================= */
+let currentScene = 0;
+const totalScenes = 6;
+let globalTime = 0;
+
+function goScene(idx) {
+  SFX.click();
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  currentScene = (idx + totalScenes) % totalScenes;
+  document.querySelectorAll('.scene').forEach((s, i) => s.classList.toggle('active', i === currentScene));
+  document.querySelectorAll('.dock-btn').forEach((b, i) => b.classList.toggle('active', i === currentScene));
+  resizeAllCanvases();
+}
+function stepScene(dir) { goScene(currentScene + dir); }
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeGuide();
+  if (document.getElementById('guide-modal').classList.contains('open')) return;
+  if (e.key === 'ArrowRight' || e.key === ' ') stepScene(1);
+  if (e.key === 'ArrowLeft') stepScene(-1);
+  if (e.key >= '1' && e.key <= '6') goScene(parseInt(e.key) - 1);
+});
+
+function fitCanvas(canvas) {
+  if (!canvas) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = rect.width * dpr; canvas.height = rect.height * dpr;
+  canvas.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+const allCanvasIds = ['hero-canvas','ride-canvas','mems-canvas','i2c-canvas','pin-canvas','fusion-canvas','app-canvas'];
+function resizeAllCanvases() {
+  const bg = document.getElementById('bg-canvas');
+  bg.width = window.innerWidth; bg.height = window.innerHeight;
+  allCanvasIds.forEach(id => fitCanvas(document.getElementById(id)));
+}
+window.addEventListener('resize', resizeAllCanvases);
+
+/* =========================================================
+   AMBIENT CIRCUIT BACKGROUND
+========================================================= */
+const bgNodes = Array.from({length: 36}, () => ({
+  x: Math.random() * window.innerWidth, y: Math.random() * window.innerHeight,
+  vx: (Math.random() - 0.5) * 0.35, vy: (Math.random() - 0.5) * 0.35
+}));
+function drawBg() {
+  const c = document.getElementById('bg-canvas'), ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.13)'; ctx.fillStyle = 'rgba(56, 189, 248, 0.42)';
+  for (let i = 0; i < bgNodes.length; i++) {
+    const n = bgNodes[i];
+    n.x = (n.x + n.vx + c.width) % c.width; n.y = (n.y + n.vy + c.height) % c.height;
+    ctx.beginPath(); ctx.arc(n.x, n.y, 2, 0, Math.PI*2); ctx.fill();
+    for (let j = i+1; j < bgNodes.length; j++) {
+      const m = bgNodes[j];
+      if (Math.hypot(n.x - m.x, n.y - m.y) < 140) {
+        ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(m.x, m.y); ctx.stroke();
+      }
+    }
+  }
+}
+
+/* =========================================================
+   SCENE 1: HERO 3D CHIP & TALKING INTRO SKIT
+========================================================= */
+let skitStep = 0;
+const skits = [
+  { av: 'av-jensha', code: 'JM', name: 'Jensha Miss', role: 'jensha',
+    text: '"Ashwin! How does my phone instantly flip sideways when I turn it? Is there a tiny person sitting inside holding a spirit level?"' },
+  { av: 'av-ashwin', code: 'AS', name: 'Ashwin Shaju', role: 'ashwin',
+    text: '"Haha, no Ma\'am! Inside is a 4 millimeter silicon chip called the MPU6050! It has microscopic silicon springs and vibrating forks thinner than a human hair!"' },
+  { av: 'av-jensha', code: 'JM', name: 'Jensha Miss', role: 'jensha',
+    text: '"Springs inside a microchip?! Amazing! Show the whole class right now, Ashwin—and explain it so clearly that even a child understands!"' }
+];
+function triggerIntroSkit() {
+  skitStep = (skitStep + 1) % skits.length;
+  const s = skits[skitStep];
+  document.getElementById('intro-dialogue').innerHTML =
+    `<div class="avatar-badge ${s.av}">${s.code}</div><div><strong>${s.name}:</strong> ${s.text}</div>`;
+  VOICE.speak(s.text.replace(/"/g,''), s.role);
+}
+
+function drawHero() {
+  const c = document.getElementById('hero-canvas'), ctx = c.getContext('2d');
+  const w = c.clientWidth, h = c.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+  const cx = w / 2, cy = h / 2 + 10;
+  const tiltX = Math.sin(globalTime * 1.1) * 0.25, tiltY = Math.cos(globalTime * 0.85) * 0.22;
+
+  ctx.save(); ctx.translate(cx, cy);
+  [
+    { rx: 150, ry: 48, rot: tiltX, color: '#38bdf8' },
+    { rx: 150, ry: 48, rot: Math.PI/3 + tiltY, color: '#a855f7' },
+    { rx: 150, ry: 48, rot: -Math.PI/3 - tiltX, color: '#22c55e' }
+  ].forEach((r, idx) => {
+    ctx.save(); ctx.rotate(r.rot);
+    ctx.strokeStyle = r.color; ctx.lineWidth = 2; ctx.globalAlpha = 0.55;
+    ctx.beginPath(); ctx.ellipse(0, 0, r.rx, r.ry, 0, 0, Math.PI * 2); ctx.stroke();
+    const ang = globalTime * (1.6 + idx * 0.35);
+    ctx.globalAlpha = 1; ctx.fillStyle = r.color; ctx.shadowColor = r.color; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.arc(Math.cos(ang)*r.rx, Math.sin(ang)*r.ry, 5, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+
+  ctx.save(); ctx.rotate(tiltX * 0.5); ctx.translate(0, Math.sin(globalTime * 2) * 8);
+  const grad = ctx.createLinearGradient(-84, -54, 84, 54);
+  grad.addColorStop(0, '#0c4a6e'); grad.addColorStop(1, '#0284c7');
+  ctx.fillStyle = grad; ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(-84, -54, 168, 108, 12); ctx.fill(); ctx.stroke();
+
+  for (let i = 0; i < 8; i++) {
+    ctx.fillStyle = '#fbbf24'; ctx.beginPath(); ctx.arc(-68, -40 + i * 11.4, 3.4, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.roundRect(-26, -26, 52, 52, 5); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#38bdf8'; ctx.font = 'bold 10px monospace'; ctx.textAlign = 'center';
+  ctx.fillText('MPU', 0, -4); ctx.fillText('6050', 0, 9);
+
+  ctx.strokeStyle = '#facc15'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(42, 26); ctx.lineTo(68, 26); ctx.moveTo(42, 26); ctx.lineTo(42, 0); ctx.stroke();
+  ctx.fillStyle = '#facc15'; ctx.font = 'bold 9px monospace';
+  ctx.fillText('X', 74, 29); ctx.fillText('Y', 42, -5);
+
+  ctx.fillStyle = '#22c55e'; ctx.shadowColor = '#22c55e'; ctx.shadowBlur = 12;
+  ctx.beginPath(); ctx.arc(54, -30, 4, 0, Math.PI*2); ctx.fill();
+  ctx.restore(); ctx.restore();
+}
+
+/* =========================================================
+   SCENE 2: TEACHER JENSHA MISS ON SCOOTER + DEEP SILICON MEMS
+========================================================= */
+let rideMode = 'cruise';
+let massOffset = 0, gyroTwist = 0, roadScroll = 0;
+let smokeParticles = [];
+
+function setRideMode(mode) {
+  rideMode = mode;
+  ['cruise','brake','wheelie','spin'].forEach(m => document.getElementById('act-'+m).classList.toggle('active', m === mode));
+  const dlg = document.getElementById('ride-dialogue');
+  const eng = document.getElementById('ride-eng');
+
+  if (mode === 'cruise') {
+    SFX.click();
+    VOICE.speak("Nice and steady ride to college! Zero acceleration!", 'jensha');
+    dlg.innerHTML = `<div class="avatar-badge av-ashwin">AS</div><div><strong>Ashwin:</strong> "Steady speed! Inside the chip, the silicon proof mass sits calmly in the center—left &amp; right capacitors are equal (C1 = C2), so Acceleration = 0g!"</div>`;
+    eng.innerHTML = `<strong>Simple Explanation:</strong> Constant speed means zero push ($a = 0$). Neither spring is stretched, so the Accelerometer outputs 0.0g.`;
+  } else if (mode === 'brake') {
+    SFX.brake();
+    VOICE.speak("Aaaah! Oh no! Sudden brake! Watch out!", 'scream');
+    dlg.innerHTML = `<div class="avatar-badge av-jensha">JM</div><div><strong>Jensha Miss:</strong> "AAAAH! OH NO! SUDDEN BRAKE!!" &nbsp;<strong>Ashwin:</strong> "Inertia throws the microscopic silicon mass forward! Watch C1 shrink and C2 grow on the right!"</div>`;
+    eng.innerHTML = `<strong>MEMS Accelerometer:</strong> Just like you lurch forward when a bus brakes, the silicon mass shifts forward! That changes capacitor gap $d$ ($C = \\varepsilon A/d$), creating a voltage proportional to braking force!`;
+  } else if (mode === 'wheelie') {
+    SFX.rev();
+    VOICE.speak("Yeah! I am accelerating! Woo hoo! Wheelie time!", 'scream');
+    dlg.innerHTML = `<div class="avatar-badge av-jensha">JM</div><div><strong>Jensha Miss:</strong> "YEAH! I'M ACCELERATING!! WOOHOO!" &nbsp;<strong>Ashwin:</strong> "Now gravity pulls the silicon mass backward downhill! That’s how an accelerometer measures tilt angle!"</div>`;
+    eng.innerHTML = `<strong>Tilt Sensing:</strong> When tilted by angle $\\theta$, gravity pulls the silicon mass backward along the tilted axis ($g\\sin\\theta$). The chip calculates exact tilt!`;
+  } else if (mode === 'spin') {
+    SFX.whoosh();
+    VOICE.speak("Whoaaa! Sharp U-turn! I am spinning!", 'scream');
+    dlg.innerHTML = `<div class="avatar-badge av-ashwin">AS</div><div><strong>Ashwin:</strong> "Sharp U-Turn! Look at the bottom half of the chip—the vibrating silicon forks bend UP &amp; DOWN because of the <strong>Coriolis Force</strong>! That's the Gyroscope!"</div>`;
+    eng.innerHTML = `<strong>MEMS Gyroscope:</strong> Two tiny masses vibrate back and forth. When you spin, Coriolis Force ($F_c = -2m(\\omega \\times v)$) bends them sideways to measure spin speed in °/sec!`;
+  }
+}
+
+function drawRideAndMems() {
+  const rc = document.getElementById('ride-canvas'), rctx = rc.getContext('2d');
+  const rw = rc.clientWidth, rh = rc.clientHeight;
+  rctx.clearRect(0, 0, rw, rh);
+
+  const speed = rideMode === 'brake' ? 0.6 : (rideMode === 'wheelie' ? 9.5 : (rideMode === 'spin' ? 3.5 : 5.5));
+  roadScroll = (roadScroll + speed) % 64;
+
+  // Sky & Campus Road
+  rctx.fillStyle = '#0b1120'; rctx.fillRect(0, 0, rw, rh);
+  rctx.fillStyle = '#1e293b'; rctx.fillRect(0, rh * 0.68, rw, rh * 0.32);
+
+  // Speed lines when accelerating/wheelie
+  if (rideMode === 'wheelie') {
+    rctx.strokeStyle = 'rgba(250, 204, 21, 0.35)'; rctx.lineWidth = 2;
+    for (let i = 0; i < 6; i++) {
+      const ly = 50 + i * 32, lx = (rw - ((globalTime * 500 + i * 110) % (rw + 100)));
+      rctx.beginPath(); rctx.moveTo(lx, ly); rctx.lineTo(lx + 70, ly); rctx.stroke();
+    }
+  }
+
+  // Road dashes
+  rctx.strokeStyle = '#facc15'; rctx.lineWidth = 4;
+  rctx.setLineDash([30, 34]); rctx.lineDashOffset = roadScroll;
+  rctx.beginPath(); rctx.moveTo(0, rh * 0.84); rctx.lineTo(rw, rh * 0.84); rctx.stroke();
+  rctx.setLineDash([]);
+
+  // Skid marks on brake
+  if (rideMode === 'brake') {
+    rctx.strokeStyle = 'rgba(15, 23, 42, 0.9)'; rctx.lineWidth = 8;
+    rctx.beginPath(); rctx.moveTo(rw*0.08, rh*0.79); rctx.lineTo(rw*0.36, rh*0.79); rctx.stroke();
+  }
+
+  // Ashwin on sidewalk with tablet
+  const ax = rw * 0.84, ay = rh * 0.67;
+  rctx.save(); rctx.translate(ax, ay);
+  rctx.fillStyle = '#0284c7'; rctx.beginPath(); rctx.roundRect(-12, -38, 24, 34, 8); rctx.fill();
+  rctx.fillStyle = '#fed7aa'; rctx.beginPath(); rctx.arc(0, -50, 12, 0, Math.PI*2); rctx.fill();
+  rctx.fillStyle = '#0f172a'; rctx.beginPath(); rctx.arc(0, -54, 12, Math.PI, 0); rctx.fill();
+  rctx.fillStyle = '#22c55e'; rctx.fillRect(-26, -34, 15, 19);
+  rctx.fillStyle = '#e2e8f0'; rctx.font = 'bold 11px sans-serif'; rctx.textAlign = 'center';
+  rctx.fillText('Ashwin', 0, 16);
+  rctx.restore();
+
+  // Jensha Miss on Scooter (More Teacher-Like!)
+  const sx = rw * 0.37, sy = rh * 0.72;
+  const targetPitch = rideMode === 'wheelie' ? -0.36 : (rideMode === 'brake' ? 0.15 : 0);
+  const spinScale = rideMode === 'spin' ? Math.cos(globalTime * 4.5) : 1;
+
+  if (Math.random() < 0.4) {
+    smokeParticles.push({ x: sx - 44, y: sy - 6, r: 4, a: 0.75, col: rideMode==='brake'?'#f43f5e':'#94a3b8' });
+  }
+  smokeParticles.forEach(p => { p.x -= 2.4; p.y -= 0.7; p.r += 0.35; p.a -= 0.025; });
+  smokeParticles = smokeParticles.filter(p => p.a > 0);
+  smokeParticles.forEach(p => {
+    rctx.fillStyle = p.col; rctx.globalAlpha = p.a;
+    rctx.beginPath(); rctx.arc(p.x, p.y, p.r, 0, Math.PI*2); rctx.fill();
+  });
+  rctx.globalAlpha = 1;
+
+  rctx.save(); rctx.translate(sx, sy); rctx.scale(spinScale, 1); rctx.rotate(targetPitch);
+
+  // Wheels
+  rctx.fillStyle = '#020617'; rctx.strokeStyle = '#94a3b8'; rctx.lineWidth = 4;
+  rctx.beginPath(); rctx.arc(-34, 0, 16, 0, Math.PI*2); rctx.fill(); rctx.stroke();
+  rctx.beginPath(); rctx.arc(36, 0, 16, 0, Math.PI*2); rctx.fill(); rctx.stroke();
+
+  // Scooter body
+  rctx.fillStyle = '#ec4899'; rctx.beginPath(); rctx.roundRect(-42, -26, 84, 22, 10); rctx.fill();
+  rctx.strokeStyle = '#e2e8f0'; rctx.lineWidth = 5;
+  rctx.beginPath(); rctx.moveTo(28, -24); rctx.lineTo(22, -60); rctx.lineTo(12, -60); rctx.stroke();
+
+  // Fluttering Teacher Saree Pallu / Dupatta in wind!
+  const wave = Math.sin(globalTime * 12) * 8;
+  rctx.strokeStyle = '#f472b6'; rctx.lineWidth = 7; rctx.lineCap = 'round';
+  rctx.beginPath(); rctx.moveTo(-18, -52); rctx.quadraticCurveTo(-45, -58 + wave, -66, -44 - wave); rctx.stroke();
+
+  // Teacher Saree / Kurta Body
+  rctx.fillStyle = '#9333ea'; rctx.beginPath(); rctx.roundRect(-22, -62, 26, 36, 10); rctx.fill();
+  rctx.strokeStyle = '#facc15'; rctx.lineWidth = 2; // Gold saree border
+  rctx.beginPath(); rctx.moveTo(-20, -60); rctx.lineTo(2, -32); rctx.stroke();
+
+  // Head + Neat Teacher Hair Bun
+  rctx.fillStyle = '#1e1b4b'; rctx.beginPath(); rctx.arc(-20, -80, 7, 0, Math.PI*2); rctx.fill(); // Hair bun
+  rctx.fillStyle = '#fed7aa'; rctx.beginPath(); rctx.arc(-8, -76, 13, 0, Math.PI*2); rctx.fill();
+  rctx.fillStyle = '#1e1b4b'; rctx.beginPath(); rctx.arc(-9, -79, 13, Math.PI * 0.85, Math.PI * 2.05); rctx.fill();
+
+  // Teacher Glasses!
+  rctx.strokeStyle = '#0f172a'; rctx.lineWidth = 1.8;
+  rctx.strokeRect(-2, -80, 7, 5);
+  rctx.beginPath(); rctx.moveTo(-8, -78); rctx.lineTo(-2, -78); rctx.stroke();
+
+  // Expressive Mouth (Screaming O-mouth when braking/wheelie/spinning!)
+  if (rideMode !== 'cruise') {
+    rctx.fillStyle = '#be123c';
+    rctx.beginPath(); rctx.ellipse(0, -70, 3.5, 4.5, 0, 0, Math.PI*2); rctx.fill();
+  } else {
+    rctx.strokeStyle = '#9f1239'; rctx.lineWidth = 1.5;
+    rctx.beginPath(); rctx.arc(-1, -72, 4, 0.2, Math.PI*0.8); rctx.stroke();
+  }
+
+  // Phone mounted on handlebar
+  rctx.fillStyle = '#22c55e'; rctx.fillRect(24, -64, 10, 16);
+  rctx.restore();
+
+  // Comic Speech Bubble above Jensha Miss
+  const bubbleText = rideMode === 'brake' ? 'OH NO!! SUDDEN BRAKE!! 😱'
+    : (rideMode === 'wheelie' ? 'YEAH!! ACCELERATING!! 🚀'
+    : (rideMode === 'spin' ? 'WHOAAA!! SPINNING!! 🌀' : 'Jensha Miss 👩‍🏫🛵'));
+  const bCol = rideMode === 'brake' ? '#f43f5e' : (rideMode === 'wheelie' ? '#f59e0b' : (rideMode === 'spin' ? '#22c55e' : '#38bdf8'));
+
+  rctx.fillStyle = 'rgba(15, 23, 42, 0.92)'; rctx.strokeStyle = bCol; rctx.lineWidth = 2;
+  rctx.beginPath(); rctx.roundRect(sx - 105, sy - 134, 210, 28, 14); rctx.fill(); rctx.stroke();
+  rctx.fillStyle = '#fff'; rctx.font = 'bold 12px sans-serif'; rctx.textAlign = 'center';
+  rctx.fillText(bubbleText, sx, sy - 116);
+
+  // --- RIGHT: DEEP SILICON MEMS COMB-DRIVE + CORIOLIS GYRO ---
+  const mc = document.getElementById('mems-canvas'), mctx = mc.getContext('2d');
+  const mw = mc.clientWidth, mh = mc.clientHeight;
+  mctx.clearRect(0, 0, mw, mh);
+
+  const massTarget = rideMode === 'brake' ? 32 : (rideMode === 'wheelie' ? -28 : 0);
+  massOffset += (massTarget - massOffset) * 0.12;
+  const gyroTarget = rideMode === 'spin' ? 1 : 0;
+  gyroTwist += (gyroTarget - gyroTwist) * 0.1;
+
+  mctx.strokeStyle = 'rgba(56,189,248,0.28)';
+  mctx.beginPath(); mctx.moveTo(14, mh * 0.52); mctx.lineTo(mw - 14, mh * 0.52); mctx.stroke();
+
+  // TOP: COMB-DRIVE CAPACITIVE ACCELEROMETER
+  const ay0 = mh * 0.28, midX = mw / 2;
+  mctx.fillStyle = '#38bdf8'; mctx.font = 'bold 11px monospace'; mctx.textAlign = 'left';
+  mctx.fillText('1. MEMS ACCELEROMETER (Comb-Drive Differential Capacitors)', 14, 40);
+
+  mctx.fillStyle = '#475569';
+  mctx.fillRect(30, ay0 - 38, 12, 76); mctx.fillRect(mw - 42, ay0 - 38, 12, 76);
+
+  [-24, 0, 24].forEach(dy => {
+    mctx.fillStyle = '#f59e0b';
+    mctx.fillRect(42, ay0 + dy - 3, 52, 6);
+    mctx.fillRect(mw - 94, ay0 + dy - 3, 52, 6);
+  });
+
+  const boxW = 92, boxH = 54, bx = midX - boxW / 2 + massOffset;
+  function drawSpring(x1, x2, y) {
+    mctx.strokeStyle = '#94a3b8'; mctx.lineWidth = 2;
+    mctx.beginPath(); mctx.moveTo(x1, y);
+    const step = (x2 - x1) / 6;
+    for (let i = 1; i < 6; i++) mctx.lineTo(x1 + i*step, y + (i%2===0?-7:7));
+    mctx.lineTo(x2, y); mctx.stroke();
+  }
+  drawSpring(42, bx, ay0 - 34); drawSpring(bx + boxW, mw - 42, ay0 - 34);
+
+  [-12, 12].forEach(dy => {
+    mctx.fillStyle = '#38bdf8';
+    mctx.fillRect(bx - 36, ay0 + dy - 3, 36, 6);
+    mctx.fillRect(bx + boxW, ay0 + dy - 3, 36, 6);
+  });
+
+  mctx.fillStyle = Math.abs(massOffset) > 8 ? '#f43f5e' : '#0284c7';
+  mctx.strokeStyle = '#fff'; mctx.lineWidth = 2;
+  mctx.beginPath(); mctx.roundRect(bx, ay0 - boxH/2, boxW, boxH, 8); mctx.fill(); mctx.stroke();
+  mctx.fillStyle = '#fff'; mctx.font = 'bold 10px sans-serif'; mctx.textAlign = 'center';
+  mctx.fillText('PROOF MASS', bx + boxW/2, ay0 + 4);
+
+  const c1 = (5.0 - massOffset * 0.08).toFixed(1), c2 = (5.0 + massOffset * 0.08).toFixed(1);
+  mctx.fillStyle = '#facc15'; mctx.font = 'bold 11px monospace';
+  mctx.fillText(`C1 = ${c1} pF   |   C2 = ${c2} pF   |   ΔV = ${((c2-c1)*0.4).toFixed(2)}V`, midX, ay0 + 52);
+
+  // BOTTOM: CORIOLIS VIBRATING GYROSCOPE
+  const gy0 = mh * 0.77;
+  mctx.fillStyle = '#a855f7'; mctx.font = 'bold 11px monospace'; mctx.textAlign = 'left';
+  mctx.fillText('2. MEMS GYROSCOPE (Drive Vibration + Coriolis Sense Deflection)', 14, mh * 0.52 + 22);
+
+  const vib = Math.sin(globalTime * 16) * 16;
+  const coriolisY = Math.sin(globalTime * 16) * 24 * gyroTwist;
+
+  mctx.save(); mctx.translate(midX, gy0);
+  mctx.fillStyle = '#475569'; mctx.beginPath(); mctx.arc(0, 0, 9, 0, Math.PI*2); mctx.fill();
+
+  const lx = -68 - vib, rx = 68 + vib;
+  mctx.strokeStyle = '#a855f7'; mctx.lineWidth = 3;
+  mctx.beginPath(); mctx.moveTo(0, 0); mctx.lineTo(lx, coriolisY); mctx.stroke();
+  mctx.beginPath(); mctx.moveTo(0, 0); mctx.lineTo(rx, -coriolisY); mctx.stroke();
+
+  mctx.fillStyle = gyroTwist > 0.2 ? '#22c55e' : '#a855f7';
+  mctx.beginPath(); mctx.roundRect(lx - 22, coriolisY - 15, 44, 30, 6); mctx.fill();
+  mctx.beginPath(); mctx.roundRect(rx - 22, -coriolisY - 15, 44, 30, 6); mctx.fill();
+
+  if (gyroTwist > 0.25) {
+    mctx.fillStyle = '#4ade80'; mctx.font = 'bold 10px monospace'; mctx.textAlign = 'center';
+    mctx.fillText('↕ Fc (Coriolis)', lx, coriolisY - 22);
+    mctx.fillText('↕ Fc (Coriolis)', rx, -coriolisY - 22);
+  }
+  mctx.fillStyle = '#fff'; mctx.font = 'bold 10px sans-serif'; mctx.textAlign = 'center';
+  mctx.fillText('M1', lx, coriolisY + 4); mctx.fillText('M2', rx, -coriolisY + 4);
+  mctx.fillStyle = gyroTwist > 0.2 ? '#4ade80' : '#94a3b8'; mctx.font = 'bold 11px monospace';
+  mctx.fillText(gyroTwist > 0.2 ? '⚡ SPIN DETECTED! Coriolis bends M1 & M2 vertically → 180°/s' : 'Drive Mode Only (Horizontal Vibration → 0°/s)', 0, 50);
+  mctx.restore();
+}
+
+/* =========================================================
+   SCENE 3: I2C PROTOCOL CLASSROOM (TEACHER JENSHA + OSCILLOSCOPE)
+========================================================= */
+let i2cTarget = '0x68', i2cPacketPos = 0;
+
+function triggerI2C(addr) {
+  SFX.i2cBurst();
+  i2cTarget = addr; i2cPacketPos = 0;
+  const dlg = document.getElementById('i2c-dialogue');
+  if (addr === '0x68') {
+    VOICE.speak("Roll number 0x68! Present Ma'am! Sending motion data!", 'ashwin');
+    dlg.innerHTML = `<div class="avatar-badge av-chip">68</div><div><strong>MPU6050 (0x68):</strong> "Present Ma'am! (ACK = LOW). Sending my 16-bit X, Y, Z Accel &amp; Gyro bytes on SDA right now!"</div>`;
+  } else if (addr === '0x76') {
+    VOICE.speak("Roll number 0x76! Present Ma'am! Notice MPU6050 stayed quiet!", 'ashwin');
+    dlg.innerHTML = `<div class="avatar-badge av-ashwin">AS</div><div><strong>Ashwin's BMP280 (0x76):</strong> "Present Ma'am! Notice MPU6050 stayed silent because its roll number is 0x68—zero bus collision!"</div>`;
+  } else {
+    VOICE.speak("Roll number 0x3C! OLED display present Ma'am!", 'jensha');
+    dlg.innerHTML = `<div class="avatar-badge av-jensha">JM</div><div><strong>Jensha Miss (Master):</strong> "Calling 0x3C (OLED Display)! One Arduino can talk to 127 sensors on these exact same 2 wires!"</div>`;
+  }
+}
+
+function drawI2C() {
+  const c = document.getElementById('i2c-canvas'), ctx = c.getContext('2d');
+  const w = c.clientWidth, h = c.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+
+  i2cPacketPos = (i2cPacketPos + 0.008) % 1;
+
+  const sclY = h * 0.34, sdaY = h * 0.45;
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = '#f59e0b'; ctx.beginPath(); ctx.moveTo(165, sclY); ctx.lineTo(w - 60, sclY); ctx.stroke();
+  ctx.strokeStyle = '#38bdf8'; ctx.beginPath(); ctx.moveTo(165, sdaY); ctx.lineTo(w - 60, sdaY); ctx.stroke();
+
+  ctx.font = 'bold 11px monospace'; ctx.textAlign = 'left';
+  ctx.fillStyle = '#f59e0b'; ctx.fillText('SCL (Clock Rhythm)', 176, sclY - 8);
+  ctx.fillStyle = '#38bdf8'; ctx.fillText('SDA (Shared Data Mic)', 176, sdaY - 8);
+
+  // Master Box with Teacher Jensha Miss Avatar + Pointer Stick!
+  ctx.fillStyle = '#1e1b4b'; ctx.strokeStyle = '#a855f7'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(20, h * 0.16, 145, 134, 12); ctx.fill(); ctx.stroke();
+
+  // Mini Teacher Jensha icon inside Master Box
+  const tx = 60, ty = h * 0.16 + 52;
+  ctx.fillStyle = '#9333ea'; ctx.beginPath(); ctx.roundRect(tx - 12, ty, 24, 28, 6); ctx.fill();
+  ctx.fillStyle = '#1e1b4b'; ctx.beginPath(); ctx.arc(tx - 10, ty - 14, 5, 0, Math.PI*2); ctx.fill(); // bun
+  ctx.fillStyle = '#fed7aa'; ctx.beginPath(); ctx.arc(tx, ty - 11, 10, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.4; ctx.strokeRect(tx - 2, ty - 14, 8, 4); // glasses
+  // Animated Teacher Pointer Stick tapping!
+  const tap = Math.sin(globalTime * 10) * 6;
+  ctx.strokeStyle = '#facc15'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(tx + 10, ty + 10); ctx.lineTo(tx + 38, ty - 6 + tap); ctx.stroke();
+
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('MASTER', 94, h*0.16 + 26);
+  ctx.fillStyle = '#e879f9'; ctx.fillText('Jensha', 94, h*0.16 + 44);
+  ctx.fillText('Miss 👩‍🏫', 94, h*0.16 + 58);
+  ctx.fillStyle = '#f59e0b'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
+  ctx.fillText('Calling: ' + i2cTarget, 92, h*0.16 + 112);
+
+  // 3 Slaves
+  const slaves = [
+    { addr: '0x68', name: 'MPU6050', bits: '1101000', x: w * 0.43 },
+    { addr: '0x76', name: 'Ashwin BMP', bits: '1110110', x: w * 0.65 },
+    { addr: '0x3C', name: 'OLED Screen', bits: '0111100', x: w * 0.86 }
+  ];
+  let targetX = slaves[0].x, activeBits = slaves[0].bits;
+  slaves.forEach(s => {
+    const active = s.addr === i2cTarget;
+    if (active) { targetX = s.x; activeBits = s.bits; }
+    ctx.strokeStyle = active ? '#22c55e' : 'rgba(148,163,184,0.3)';
+    ctx.lineWidth = active ? 3 : 1.5;
+    ctx.beginPath(); ctx.moveTo(s.x - 12, sclY); ctx.lineTo(s.x - 12, h*0.08 + 64); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(s.x + 12, sdaY); ctx.lineTo(s.x + 12, h*0.08 + 64); ctx.stroke();
+
+    ctx.fillStyle = active ? 'rgba(34,197,94,0.22)' : 'rgba(15,23,42,0.9)';
+    ctx.strokeStyle = active ? '#22c55e' : '#475569'; ctx.lineWidth = active ? 2.5 : 1.5;
+    ctx.beginPath(); ctx.roundRect(s.x - 62, h*0.08, 124, 66, 10); ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif'; ctx.fillText(s.name, s.x, h*0.08 + 22);
+    ctx.fillStyle = active ? '#4ade80' : '#94a3b8'; ctx.font = 'bold 11px monospace';
+    ctx.fillText(s.addr + ' (' + s.bits + ')', s.x, h*0.08 + 40);
+    ctx.font = '10px sans-serif';
+    ctx.fillText(active ? '✅ ACK! "Present!"' : '😴 Quiet', s.x, h*0.08 + 56);
+  });
+
+  // Flying Data Packet
+  const goingOut = i2cPacketPos < 0.5;
+  const t = goingOut ? i2cPacketPos * 2 : (1 - i2cPacketPos) * 2;
+  const px = 166 + (targetX - 166) * t;
+  ctx.fillStyle = goingOut ? '#38bdf8' : '#22c55e';
+  ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 14;
+  ctx.beginPath(); ctx.roundRect(px - 36, sdaY - 12, 72, 24, 12); ctx.fill();
+  ctx.shadowBlur = 0; ctx.fillStyle = '#04101f'; ctx.font = 'bold 10px monospace';
+  ctx.fillText(goingOut ? 'CALL ' + i2cTarget : 'DATA BYTE', px, sdaY + 4);
+
+  // BOTTOM: LIVE OSCILLOSCOPE
+  const ox = 24, oy = h * 0.56, ow = w - 48, oh = h * 0.39;
+  ctx.fillStyle = 'rgba(5, 8, 20, 0.85)'; ctx.strokeStyle = 'rgba(56,189,248,0.3)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.roundRect(ox, oy, ow, oh, 10); ctx.fill(); ctx.stroke();
+
+  const bitSeq = ['S', ...activeBits.split(''), 'R', 'A', '1', '0', '1', '1', 'P'];
+  const bitW = (ow - 70) / bitSeq.length, baseX = ox + 58;
+  const sclTop = oy + oh * 0.24, sclBot = oy + oh * 0.44;
+  const sdaTop = oy + oh * 0.60, sdaBot = oy + oh * 0.82;
+
+  ctx.fillStyle = '#f59e0b'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'left';
+  ctx.fillText('SCL', ox + 14, (sclTop + sclBot)/2 + 4);
+  ctx.fillStyle = '#38bdf8'; ctx.fillText('SDA', ox + 14, (sdaTop + sdaBot)/2 + 4);
+
+  ctx.lineWidth = 2.2;
+  bitSeq.forEach((b, i) => {
+    const x0 = baseX + i * bitW;
+    const isActiveBit = Math.floor(i2cPacketPos * bitSeq.length) === i;
+    if (isActiveBit) { ctx.fillStyle = 'rgba(56,189,248,0.14)'; ctx.fillRect(x0, oy + 6, bitW, oh - 12); }
+
+    ctx.strokeStyle = '#f59e0b'; ctx.beginPath();
+    if (b === 'S' || b === 'P') { ctx.moveTo(x0, sclTop); ctx.lineTo(x0 + bitW, sclTop); }
+    else {
+      ctx.moveTo(x0, sclBot); ctx.lineTo(x0 + bitW*0.25, sclBot);
+      ctx.lineTo(x0 + bitW*0.25, sclTop); ctx.lineTo(x0 + bitW*0.75, sclTop);
+      ctx.lineTo(x0 + bitW*0.75, sclBot); ctx.lineTo(x0 + bitW, sclBot);
+    }
+    ctx.stroke();
+
+    const high = (b === '1' || b === 'R'), yLvl = (b === 'A') ? sdaBot : (high ? sdaTop : sdaBot);
+    ctx.strokeStyle = b === 'A' ? '#22c55e' : '#38bdf8'; ctx.beginPath();
+    if (b === 'S') { ctx.moveTo(x0, sdaTop); ctx.lineTo(x0 + bitW*0.5, sdaTop); ctx.lineTo(x0 + bitW*0.5, sdaBot); ctx.lineTo(x0 + bitW, sdaBot); }
+    else if (b === 'P') { ctx.moveTo(x0, sdaBot); ctx.lineTo(x0 + bitW*0.5, sdaBot); ctx.lineTo(x0 + bitW*0.5, sdaTop); ctx.lineTo(x0 + bitW, sdaTop); }
+    else { ctx.moveTo(x0, yLvl); ctx.lineTo(x0 + bitW, yLvl); }
+    ctx.stroke();
+
+    ctx.fillStyle = b === 'A' ? '#4ade80' : (isActiveBit ? '#fff' : '#94a3b8');
+    ctx.font = 'bold 10px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(b === 'S' ? 'START' : (b === 'P' ? 'STOP' : (b === 'A' ? 'ACK' : b)), x0 + bitW/2, oy + oh - 6);
+  });
+}
+
+/* =========================================================
+   SCENE 4: PINOUT & HARDWARE CONNECTIONS
+========================================================= */
+const pins = [
+  { id: 'VCC', dest: 'Arduino 5V / 3.3V', col: '#ef4444', short: 'Power Supply',
+    analogy: '☕ Morning Coffee for the Chip! The GY-521 board has a built-in 3.3V regulator, so connecting Arduino 5V is completely safe.' },
+  { id: 'GND', dest: 'Arduino GND', col: '#94a3b8', short: 'Ground (0V)',
+    analogy: '🌍 Common 0V Reference! Completes the circuit so both Arduino and MPU6050 agree on what HIGH and LOW voltage mean.' },
+  { id: 'SCL', dest: 'Arduino A5 (SCL)', col: '#f59e0b', short: 'I2C Clock',
+    analogy: '🥁 Jensha Miss’s Metronome! Synchronizes every single bit sent between the Arduino and MPU6050.' },
+  { id: 'SDA', dest: 'Arduino A4 (SDA)', col: '#38bdf8', short: 'I2C Data',
+    analogy: '🎤 The Shared Data Wire! Carries 7-bit addresses and live 16-bit Accel & Gyro readings.' },
+  { id: 'XDA', dest: 'Aux Compass SDA', col: '#a855f7', short: 'Auxiliary Data',
+    analogy: '🤝 Sensor-to-Sensor Link! Lets MPU6050 directly read an external magnetometer (compass) for 9-DOF tracking.' },
+  { id: 'XCL', dest: 'Aux Compass SCL', col: '#c084fc', short: 'Auxiliary Clock',
+    analogy: '⏱️ Clock line for the external compass connected to XDA.' },
+  { id: 'AD0', dest: 'GND(0x68) / VCC(0x69)', col: '#22c55e', short: 'Address Select',
+    analogy: '👯 Twin Roll-Number Switch! Want TWO MPU6050s on one Arduino? Tie one AD0 to VCC so it becomes 0x69!' },
+  { id: 'INT', dest: 'Arduino D2 (Optional)', col: '#ec4899', short: 'Interrupt Pin',
+    analogy: '🔔 Smart Doorbell! Instantly wakes up the Arduino when new data is ready or a sudden free-fall/tap is detected.' }
+];
+let selectedPin = 0;
+
+function initPinUI() {
+  document.getElementById('pin-list').innerHTML = pins.map((p, i) => `
+    <button class="pin-btn ${i===0?'active':''}" onclick="selectPin(${i})">
+      <div class="pin-name"><span style="color:${p.col}">${p.id}</span><span style="font-size:0.72rem;color:#94a3b8">${p.dest.split(' ')[1]||''}</span></div>
+      <div class="pin-mini">${p.short}</div>
+    </button>
+  `).join('');
+  renderPinDetail();
+}
+function selectPin(i) {
+  SFX.zap(); selectedPin = i;
+  document.querySelectorAll('.pin-btn').forEach((b, idx) => b.classList.toggle('active', idx === i));
+  renderPinDetail();
+}
+function renderPinDetail() {
+  const p = pins[selectedPin];
+  document.getElementById('pin-detail').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span style="font-size:1.25rem;font-weight:900;color:${p.col}">${p.id} PIN</span>
+      <span style="background:rgba(255,255,255,0.08);padding:4px 10px;border-radius:8px;font-family:monospace;font-size:0.82rem;">&rarr; ${p.dest}</span>
+    </div>
+    <p style="font-size:0.92rem;line-height:1.5;color:#e2e8f0;">${p.analogy}</p>
+  `;
+}
+
+function drawPinout() {
+  const c = document.getElementById('pin-canvas'), ctx = c.getContext('2d');
+  const w = c.clientWidth, h = c.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+
+  const mx = w * 0.10, my = h * 0.15, mw = 152, mh = h * 0.74;
+  ctx.fillStyle = '#0369a1'; ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 14); ctx.fill(); ctx.stroke();
+
+  ctx.fillStyle = '#0f172a'; ctx.beginPath(); ctx.roundRect(mx + 20, my + mh/2 - 32, 62, 62, 6); ctx.fill();
+  ctx.fillStyle = '#38bdf8'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center';
+  ctx.fillText('MPU', mx + 51, my + mh/2 - 4); ctx.fillText('6050', mx + 51, my + mh/2 + 12);
+
+  const ax = w * 0.67, ay = h * 0.15, aw = 180, ah = h * 0.74;
+  ctx.fillStyle = '#0f766e'; ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(ax, ay, aw, ah, 14); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 14px sans-serif'; ctx.fillText('ARDUINO UNO', ax + aw/2, ay + 30);
+  ctx.font = '11px monospace'; ctx.fillStyle = '#99f6e4'; ctx.fillText('ATmega328P', ax + aw/2, ay + 48);
+
+  const stepY = (mh - 48) / 7;
+  pins.forEach((p, i) => {
+    const py = my + 24 + i * stepY, px = mx + mw - 14, isSel = i === selectedPin;
+    ctx.fillStyle = isSel ? p.col : '#fbbf24';
+    ctx.beginPath(); ctx.arc(px, py, isSel ? 7 : 5, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'right';
+    ctx.fillText(p.id, px - 12, py + 4);
+
+    if (i < 4 || isSel) {
+      const targetY = ay + 74 + i * ((ah - 98) / 7);
+      ctx.strokeStyle = p.col; ctx.lineWidth = isSel ? 4.5 : 2; ctx.globalAlpha = isSel ? 1 : 0.35;
+      ctx.beginPath(); ctx.moveTo(px + 6, py);
+      const midX = (px + ax) / 2 + (i - 3.5) * 10;
+      ctx.bezierCurveTo(midX, py, midX, targetY, ax, targetY); ctx.stroke();
+
+      if (isSel) {
+        for (let k = 0; k < 2; k++) {
+          const t = (globalTime * 0.9 + k * 0.5) % 1, inv = 1 - t;
+          const ex = inv*inv*inv*(px+6) + 3*inv*inv*t*midX + 3*inv*t*t*midX + t*t*t*ax;
+          const ey = inv*inv*inv*py + 3*inv*inv*t*py + 3*inv*t*t*targetY + t*t*t*targetY;
+          ctx.fillStyle = '#fff'; ctx.shadowColor = p.col; ctx.shadowBlur = 16;
+          ctx.beginPath(); ctx.arc(ex, ey, 5.5, 0, Math.PI*2); ctx.fill(); ctx.shadowBlur = 0;
+        }
+      }
+      ctx.globalAlpha = 1; ctx.fillStyle = isSel ? p.col : '#cbd5e1'; ctx.textAlign = 'left';
+      ctx.font = isSel ? 'bold 12px monospace' : '11px monospace';
+      ctx.fillText('● ' + p.dest.replace('Arduino ',''), ax + 10, targetY + 4);
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+/* =========================================================
+   SCENE 5: CALIBRATION & SENSOR FUSION
+========================================================= */
+const histLen = 170;
+let accHist = new Array(histLen).fill(0), gyrHist = new Array(histLen).fill(0), fusHist = new Array(histLen).fill(0);
+let noiseEnergy = 0, driftOffset = 0, fusedAngle = 0, kalmanMode = false;
+
+function injectNoise() { SFX.thud(); VOICE.speak("Ouch! Big pothole! Look at the red accelerometer shaking!", 'scream'); noiseEnergy = 28; }
+function injectDrift() { SFX.whoosh(); VOICE.speak("Uh oh! The gyroscope is slowly drifting away!", 'ashwin'); driftOffset += 20; }
+function calibrateSensor() { SFX.calibrate(); VOICE.speak("Calibration complete! Zero offsets locked!", 'ashwin'); driftOffset = 0; noiseEnergy = 0; }
+function toggleFilterInfo() {
+  SFX.click(); kalmanMode = !kalmanMode;
+  document.getElementById('filter-toggle').textContent = kalmanMode ? 'Filter: Kalman' : 'Filter: Complementary';
+  document.getElementById('filter-card').innerHTML = kalmanMode ? `
+    <strong style="color:#38bdf8; font-size:1rem;">Kalman Filter (Smart Rocket Math)</strong>
+    <p style="font-size:0.86rem; color:#cbd5e1; line-height:1.45;">Predicts the next angle using Gyroscope physics, compares with Accelerometer measurement, and dynamically tunes <strong>Kalman Gain (K)</strong> in real time!</p>
+    <div class="formula-box">Predict (Gyro) &rarr; Measure (Accel) &rarr; Update with Gain K</div>
+  ` : `
+    <strong style="color:var(--green); font-size:1rem;">Complementary Filter (Simple &amp; Fast)</strong>
+    <p style="font-size:0.86rem; color:#cbd5e1; line-height:1.45;">Trusts the <strong>Gyroscope 98%</strong> for smooth fast motion (ignoring potholes), and trusts the <strong>Accelerometer 2%</strong> to slowly pull drift back to true gravity!</p>
+    <div class="formula-box">Angle = 0.98*(Angle + Gyro*dt) + 0.02*Accel</div>
+  `;
+}
+
+function drawFusion() {
+  const c = document.getElementById('fusion-canvas'), ctx = c.getContext('2d');
+  const w = c.clientWidth, h = c.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+
+  const trueAng = Math.sin(globalTime * 1.4) * 20;
+  noiseEnergy *= 0.955; driftOffset += 0.035;
+
+  const rawAcc = trueAng + (Math.random() - 0.5) * (4 + noiseEnergy * 2.3);
+  const rawGyr = trueAng + driftOffset;
+  const gyroDelta = Math.cos(globalTime * 1.4) * 20 * 1.4 * 0.016;
+  fusedAngle = 0.96 * (fusedAngle + gyroDelta) + 0.04 * rawAcc;
+
+  accHist.push(rawAcc); accHist.shift();
+  gyrHist.push(rawGyr); gyrHist.shift();
+  fusHist.push(fusedAngle); fusHist.shift();
+
+  document.getElementById('val-acc').textContent = rawAcc.toFixed(1) + '°';
+  document.getElementById('val-gyr').textContent = rawGyr.toFixed(1) + '°';
+  document.getElementById('val-fus').textContent = fusedAngle.toFixed(1) + '°';
+
+  const topY = h * 0.22;
+  [
+    { x: w*0.2, ang: rawAcc, col: '#f43f5e', lbl: 'RAW ACCEL (SHAKY)' },
+    { x: w*0.5, ang: rawGyr, col: '#38bdf8', lbl: 'RAW GYRO (DRIFTS)' },
+    { x: w*0.8, ang: fusedAngle, col: '#22c55e', lbl: 'FUSED (ROCK SOLID)' }
+  ].forEach(b => {
+    ctx.save(); ctx.translate(b.x, topY); ctx.rotate(b.ang * Math.PI / 180);
+    ctx.fillStyle = b.col; ctx.globalAlpha = 0.25;
+    ctx.beginPath(); ctx.roundRect(-42, -10, 84, 20, 6); ctx.fill();
+    ctx.globalAlpha = 1; ctx.strokeStyle = b.col; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.roundRect(-42, -10, 84, 20, 6); ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = b.col; ctx.font = 'bold 10px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(b.lbl, b.x, topY + 34);
+  });
+
+  const gyMid = h * 0.68;
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, gyMid); ctx.lineTo(w, gyMid); ctx.stroke();
+
+  function plot(arr, col, width) {
+    ctx.strokeStyle = col; ctx.lineWidth = width; ctx.beginPath();
+    arr.forEach((v, i) => {
+      const x = (i / (histLen - 1)) * w, y = gyMid - v * 2.1;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+  plot(accHist, 'rgba(244,63,94,0.7)', 1.8);
+  plot(gyrHist, 'rgba(56,189,248,0.85)', 2.2);
+  plot(fusHist, '#22c55e', 3.5);
+}
+
+/* =========================================================
+   SCENE 6: APPLICATIONS (DRONE, ROBOT, PHONE)
+========================================================= */
+let currentApp = 'drone', appAngle = 0, appAngVel = 0, windFlash = 0;
+
+function setApp(app) {
+  SFX.click(); currentApp = app; appAngle = 0; appAngVel = 0;
+  ['drone','robot','phone'].forEach(a => document.getElementById('app-btn-'+a).classList.toggle('active', a === app));
+  const btn = document.getElementById('app-action-btn'), lbl = document.getElementById('app-label');
+  const dlg = document.getElementById('app-dialogue'), eng = document.getElementById('app-eng');
+
+  if (app === 'drone') {
+    btn.textContent = '💨 Blow Wind Gust!';
+    lbl.textContent = 'APPLICATION 1: DRONE AUTO-STABILIZATION (MPU6050 + PID CONTROLLER)';
+    dlg.innerHTML = `<div class="avatar-badge av-jensha">JM</div><div><strong>Jensha Miss:</strong> "Whoa! Even when a strong wind hits the drone, the MPU6050 senses the tilt in milliseconds and speeds up the opposite propellers!"</div>`;
+    eng.innerHTML = `<strong>How It Works:</strong> MPU6050 measures tilt error &rarr; Microcontroller runs PID math 100 times/second &rarr; Motors push back &rarr; Drone stays completely flat!`;
+  } else if (app === 'robot') {
+    btn.textContent = '👋 Push Robot!';
+    lbl.textContent = 'APPLICATION 2: SELF-BALANCING ROBOT (DELIVERING JENSHA MISS\'S CHAI)';
+    dlg.innerHTML = `<div class="avatar-badge av-ashwin">AS</div><div><strong>Ashwin:</strong> "Just like balancing a stick on your finger, the robot reads its tilt 100 times/sec so Jensha Miss’s hot chai never spills!"</div>`;
+    eng.innerHTML = `<strong>Inverted Pendulum:</strong> If the robot leans forward (+θ), MPU6050 commands the wheels to drive forward faster to catch the center of gravity!`;
+  } else {
+    btn.textContent = '📱 Tilt Phone Left/Right!';
+    lbl.textContent = 'APPLICATION 3: SMARTPHONE TILT GAMING & AUTO-ROTATION';
+    dlg.innerHTML = `<div class="avatar-badge av-ashwin">AS</div><div><strong>Ashwin:</strong> "Every time you steer a racing game by tilting your phone—or flip a video to landscape—an IMU chip like the MPU6050 is working!"</div>`;
+    eng.innerHTML = `<strong>Gesture &amp; Tilt:</strong> Gravity vector along X/Y axes tells the OS whether the phone is in Portrait, Landscape, or steering left/right.`;
+  }
+}
+
+function triggerAppDisturbance() {
+  if (currentApp === 'drone') { SFX.whoosh(); VOICE.speak("Whoa! Strong wind! Stabilizing drone!", 'jensha'); }
+  else if (currentApp === 'robot') { SFX.thud(); VOICE.speak("Hey! Don't spill Jensha Miss's chai!", 'scream'); }
+  else { SFX.rev(); VOICE.speak("Yeah! Steering left and right!", 'ashwin'); }
+  appAngVel = (Math.random() > 0.5 ? 1 : -1) * 0.15;
+  windFlash = 1;
+}
+
+function drawApp() {
+  const c = document.getElementById('app-canvas'), ctx = c.getContext('2d');
+  const w = c.clientWidth, h = c.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+
+  appAngVel += (-0.08 * appAngle - 0.14 * appAngVel);
+  appAngle += appAngVel; windFlash *= 0.92;
+  const cx = w / 2, cy = h * 0.54;
+
+  if (currentApp === 'drone') {
+    if (windFlash > 0.05) {
+      ctx.strokeStyle = `rgba(56,189,248,${windFlash * 0.7})`; ctx.lineWidth = 3;
+      for (let i = 0; i < 6; i++) { const wy = h * 0.25 + i * 42; ctx.beginPath(); ctx.moveTo(40, wy); ctx.lineTo(w * 0.4, wy); ctx.stroke(); }
+    }
+    const hoverY = Math.sin(globalTime * 3) * 8;
+    ctx.save(); ctx.translate(cx, cy + hoverY); ctx.rotate(appAngle);
+    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 10; ctx.beginPath(); ctx.moveTo(-145, 0); ctx.lineTo(145, 0); ctx.stroke();
+    ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.roundRect(-48, -22, 96, 44, 14); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#22c55e'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center'; ctx.fillText('MPU6050', 0, 4);
+
+    [-145, 145].forEach((px, idx) => {
+      const thrust = 26 + (idx === 0 ? -appAngle * 160 : appAngle * 160);
+      ctx.fillStyle = 'rgba(56,189,248,0.38)';
+      ctx.beginPath(); ctx.moveTo(px-18, 12); ctx.lineTo(px+18, 12); ctx.lineTo(px, 12 + Math.max(10, thrust)); ctx.fill();
+      const bw = 50 * Math.abs(Math.cos(globalTime * 30));
+      ctx.fillStyle = '#38bdf8'; ctx.fillRect(px - bw, -18, bw * 2, 5);
+    });
+    ctx.restore();
+    ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`TILT: ${(appAngle*57.3).toFixed(1)}°  |  PID STATUS: ${Math.abs(appAngle)<0.03 ? 'LOCKED LEVEL ✅' : 'COUNTER-TORQUE ACTIVE ⚡'}`, cx, h - 22);
+
+  } else if (currentApp === 'robot') {
+    ctx.fillStyle = '#1e293b'; ctx.fillRect(0, h * 0.78, w, h * 0.22);
+    const rx = cx + appAngle * 185, ry = h * 0.78 - 22;
+    ctx.save(); ctx.translate(rx, ry);
+    ctx.save(); ctx.rotate(appAngle * 1.35);
+    ctx.fillStyle = '#0284c7'; ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.roundRect(-28, -130, 56, 120, 12); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(-10, -102, 6, 0, Math.PI*2); ctx.arc(10, -102, 6, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#0f172a'; ctx.beginPath(); ctx.arc(-10, -102, 2.5, 0, Math.PI*2); ctx.arc(10, -102, 2.5, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#f59e0b'; ctx.fillRect(-38, -138, 76, 8);
+    ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.roundRect(-14, -164, 28, 26, 4); ctx.fill();
+    ctx.fillStyle = '#78350f'; ctx.fillRect(-11, -160, 22, 6);
+    ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('☕ Jensha Miss\'s Chai', 0, -174);
+    ctx.restore();
+    ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+  } else {
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(appAngle * 1.6);
+    ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.roundRect(-136, -78, 272, 156, 22); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#1e293b'; ctx.beginPath(); ctx.roundRect(-122, -66, 244, 132, 12); ctx.fill();
+    const carX = appAngle * 165;
+    ctx.fillStyle = '#f43f5e'; ctx.beginPath(); ctx.roundRect(carX - 18, 12, 36, 38, 8); ctx.fill();
+    ctx.fillStyle = '#38bdf8'; ctx.fillRect(carX - 12, 18, 24, 12);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('ASHWIN\'S TILT RACER', 0, -40);
+    ctx.restore();
+  }
+}
+
+/* =========================================================
+   MAIN 60FPS LOOP
+========================================================= */
+function animate() {
+  globalTime += 0.016;
+  drawBg();
+  if (currentScene === 0) drawHero();
+  if (currentScene === 1) drawRideAndMems();
+  if (currentScene === 2) drawI2C();
+  if (currentScene === 3) drawPinout();
+  if (currentScene === 4) drawFusion();
+  if (currentScene === 5) drawApp();
+  requestAnimationFrame(animate);
+}
+
+initPinUI();
+resizeAllCanvases();
+animate();
+</script>
+</body>
+</html>
